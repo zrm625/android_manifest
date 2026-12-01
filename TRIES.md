@@ -6,9 +6,8 @@ How a try runs and when it is kept: [CHARTER.md](CHARTER.md#pipeline-tries).
 
 On 2026-11-26 Zak accepted 1,044.4 MB Used RAM after setup and closed the
 original 1,000 MB goal. The settled reference is 1,043.8 MB from
-`tries/river-hwui-runtime-policy/`. Set
-`RIVER_TRY_RAM_REFERENCE` to that directory under the benchmark directory
-for new trials. The first settled reference was 1,047.8 MB from the default
+`tries/river-hwui-runtime-policy/`. The trial runner uses that directory by
+default. The first settled reference was 1,047.8 MB from the default
 Stack I rebuild. Its pre-setup median was 989.8 MB. The old baseline-2
 pre-setup median was 1,266 MB.
 

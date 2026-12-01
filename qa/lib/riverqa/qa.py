@@ -1127,7 +1127,8 @@ Usage:
   phone-qa --batch ID [--only IDS] [--skip IDS]
                                        Full QA of a staged, flashed, benched batch.
   phone-qa --calibrate --batch ID      Every check; regression only records. Never eligible.
-  phone-qa --probe [--only IDS]        Every check on whatever the phone runs, with no batch:
+  phone-qa --probe [--only IDS] [--skip IDS]
+                                       Functional checks on the running build with no batch:
                                        batch-bound checks are UNVERIFIED. Never eligible.
   phone-qa --baseline --batch ID       Identity and health only; on a clean run writes
                                        known-good.json and closes the baseline pair.

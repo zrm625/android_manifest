@@ -36,6 +36,21 @@ Run `scripts/try-test IMAGES_DIR LABEL` with a staged image set and a
 matching `river-build.json` beside or inside the images directory. It
 wipes the test slot, records three benchmark boots, and then runs setup,
 quick QA, and the probe. Evidence goes in `$BENCH_HOME/tries/LABEL/`.
+The trial skips speaker playback by default. Set
+`RIVER_QA_ALLOW_SPEAKER=1` for a turn with a playback window.
+
+## Run daily QA on the known-good build
+
+Reserve the test phone through the River orchestrator. Run
+`scripts/phone-qa --probe --skip hardware.audio` for the daily unattended
+checks. This runs the GPS and camera checks. The report records the speaker
+check as skipped.
+
+During an agreed playback window, run `scripts/phone-qa --probe` to include
+the speaker and microphone test. The test changes the phone's media volume,
+plays tones, and restores the original volume.
+
+## Interpret trial measurements
 
 After setup, the trial holds the display awake on Perch. It starts
 sampling Used RAM at five minutes and takes two more readings at
@@ -44,9 +59,10 @@ medians and the settled RAM gate. Partial samples remain in
 `post-setup-ram-samples-kb.txt`. The Wi-Fi IPv4 address goes in
 `post-setup-wlan0.txt`.
 
-The initial reference is the 1,047.8 MB sample in `tries/default-nfc`.
-Set `RIVER_TRY_RAM_REFERENCE` to a kept NFC-enabled trial's evidence
-directory when it supplies a better verified median. NFC-off and low-RAM
+The default reference is the 1,043.8 MB sample in
+`tries/river-hwui-runtime-policy`. Set `RIVER_TRY_RAM_REFERENCE` to a kept
+NFC-enabled trial's evidence directory when it supplies a better verified
+median. NFC-off and low-RAM
 experiments can produce measurements without qualifying as references.
 
 Flash reads the trial slot's bootloader status before the writes and
@@ -109,6 +125,7 @@ with `flash --rollback`. Rollback wipes data, so run `phone-setup` after it.
 | Command | What it does | Eligible? |
 | --- | --- | --- |
 | `phone-qa --quick [--wait]` | Health group on the live phone | never |
+| `phone-qa --probe [--only IDS] [--skip IDS]` | Functional checks on the running build | never |
 | `phone-qa --batch ID` | Every check | if all pass and the controls qualified |
 | `phone-qa --batch ID --only X,Y` / `--skip X,Y` | A subset (check IDs or groups). Preflight always runs and can't be skipped. | never |
 | `phone-qa --calibrate --batch ID` | Every check; regression only records | never |
