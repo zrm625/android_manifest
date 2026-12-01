@@ -230,9 +230,13 @@ The whole loop, from an idea to merged. Steps 3 to 5 take about 10 minutes.
    off and no click sounds, and it never sends LineageOS stats. Extra dim has
    no image default, so the script sets it.
 
-7. **Keep or drop it, then return the phone.** Keep the try when
-   `phone-qa --quick` passes, boot is 55 s or less and RAM is no worse
-   (CHARTER.md, "Pipeline: tries"). Paste the results into the PR description:
+7. **Keep or drop it, then return the phone.** For a staged try run by
+   `scripts/try-test`, read `tries/LABEL/trial-verdict.json` in the bench
+   directory. Check the build ID, first boot, RAM, and both QA verdicts.
+   An exit of 1 records a failure. An exit of 2 calls for more evidence
+   or a decision on an experiment. Compare partition sizes and apply
+   CHARTER.md, "Pipeline: tries", before keeping a try. Paste the results
+   into the PR description:
 
    ```sh
    scripts/change pr -t "<title>" -F notes.md

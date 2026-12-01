@@ -332,7 +332,11 @@ public class QaInstrumentation extends Instrumentation {
         final float[] maxCn0 = {0};
         final int[] sats = {0};
         final long[] firstCn0 = {-1};
-        CountDownLatch done = new CountDownLatch(1);
+        final long[] firstStatus = {-1};
+        final long[] firstFix = {-1};
+        final int[] firstFixTtff = {-1};
+        boolean waitForFix = Boolean.parseBoolean(arg("wait_for_fix", "false"));
+        CountDownLatch done = new CountDownLatch(waitForFix ? 2 : 1);
         GnssStatus.Callback gcb = new GnssStatus.Callback() {
             @Override
             public void onStarted() {
@@ -340,7 +344,16 @@ public class QaInstrumentation extends Instrumentation {
             }
 
             @Override
+            public void onFirstFix(int ttffMillis) {
+                if (firstFix[0] >= 0) return;
+                firstFix[0] = SystemClock.elapsedRealtime() - t0;
+                firstFixTtff[0] = ttffMillis;
+                if (waitForFix) done.countDown();
+            }
+
+            @Override
             public void onSatelliteStatusChanged(GnssStatus s) {
+                if (firstStatus[0] < 0) firstStatus[0] = SystemClock.elapsedRealtime() - t0;
                 callbacks[0]++;
                 sats[0] = Math.max(sats[0], s.getSatelliteCount());
                 for (int i = 0; i < s.getSatelliteCount(); i++) {
@@ -363,6 +376,9 @@ public class QaInstrumentation extends Instrumentation {
         }
         out.putString("started_ms", String.valueOf(started[0]));
         out.putString("status_callbacks", String.valueOf(callbacks[0]));
+        out.putString("first_status_ms", String.valueOf(firstStatus[0]));
+        out.putString("first_fix_ms", String.valueOf(firstFix[0]));
+        out.putString("first_fix_ttff_ms", String.valueOf(firstFixTtff[0]));
         out.putString("max_cn0", String.valueOf(maxCn0[0]));
         out.putString("satellites", String.valueOf(sats[0]));
         out.putString("first_cn0_ms", String.valueOf(firstCn0[0]));

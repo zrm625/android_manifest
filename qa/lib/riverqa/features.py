@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
 import re
 import secrets
 import shlex
@@ -30,6 +31,9 @@ RES = jmod.RESOURCE
 TYPE_BUILTIN_SPEAKER, TYPE_BUILTIN_MIC = "2", "15"
 BOND_BONDED, BOND_NONE = "12", "10"
 SCAN_MODE_CONNECTABLE_DISCOVERABLE = 23
+BT_SCAN_STARTED = r"Discovery started|Discovering: yes"
+BT_SCAN_START = BT_SCAN_STARTED + r"|Failed to start discovery|SetDiscoveryFilter failed"
+BT_SCAN_STOP = r"Discovery stopped|Discovering: no|Failed to stop discovery"
 
 
 def injected(run, name: str) -> None:
@@ -184,7 +188,8 @@ class BtSession:
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
         self.out: list[str] = []
         self.lock = threading.Lock()
-        threading.Thread(target=self._read, daemon=True).start()
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.reader.start()
 
     def _read(self):
         for line in self.p.stdout:
@@ -195,26 +200,33 @@ class BtSession:
         self.p.stdin.write(cmd + "\n")
         self.p.stdin.flush()
 
-    def wait_for(self, pattern: str, seconds: float) -> bool:
-        end = time.monotonic() + seconds
-        rx = re.compile(pattern, re.I)
-        while time.monotonic() < end:
-            with self.lock:
-                if any(rx.search(l) for l in self.out):
-                    return True
-            time.sleep(0.2)
-        return False
-
-    def text(self) -> str:
+    def mark(self) -> int:
         with self.lock:
-            return "".join(self.out)
+            return len(self.out)
+
+    def events(self, pattern: str, start: int, end: int | None = None) -> list[str]:
+        rx = re.compile(pattern, re.I)
+        with self.lock:
+            return [line.strip() for line in self.out[start:end] if rx.search(line)]
+
+    def wait_for(self, pattern: str, seconds: float, *, start: int = 0) -> bool:
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if self.events(pattern, start):
+                return True
+            if self.p.poll() is not None:
+                break
+            time.sleep(0.2)
+        return bool(self.events(pattern, start))
 
     def close(self):
         try:
             self.send("quit")
             self.p.wait(5)
-        except Exception:  # noqa: BLE001
+        except (OSError, subprocess.TimeoutExpired):
             self.p.kill()
+            self.p.wait()
+        self.reader.join(timeout=5)
 
 
 def bt_rfkill_stub_took(real: str, stubbed: str, returncode: int = 0) -> bool:
@@ -281,7 +293,7 @@ def check_bluetooth(run) -> list[Result]:
             restore_now(run, HOST, "bt_discoverable", "forge")
             return [early]
         found = res.get("found") == "true"
-        details[f"scan{attempts}"] = {"found": found, "seen": res.get("seen")}
+        details[f"scan{attempts}"] = {"found": found, "seen": res.get("seen"), "start_rc": res.get("start_rc")}
         if found:
             break
     ok_disc, _ = restore_now(run, HOST, "bt_discoverable", "forge")
@@ -295,16 +307,31 @@ def check_bluetooth(run) -> list[Result]:
                        run_id=run.run_id)
     put_setting(run, "global", "hidden_api_policy", "1")
     run.journal.record(RES, "bt_bond", forge, None, run_id=run.run_id, extra={"phone_addr": phone})
-    s = BtSession()
+    s = None
     paired = False
+    scan = details["host_scan"] = {"commands": [], "start_events": [], "stop_events": [], "target_events": []}
+    scan_start = scan_stop = None
+    target = rf"(?:\[NEW\]|\[CHG\]) Device {re.escape(phone)}(?:\s|$)"
     try:
         r = helper.instrument(run, "bt_set_scan_mode", {"mode": SCAN_MODE_CONNECTABLE_DISCOVERABLE,
                                                         "timeout_s": "120"}, timeout=30, need_foreground=False)
-        details["discoverable"] = r.values
+        details["discoverable"] = {"terminal": r.terminal, "error": r.error, **r.values}
+        if not r.ok or r.get("scan_mode") != str(SCAN_MODE_CONNECTABLE_DISCOVERABLE):
+            return [Result(cid, UNVERIFIED, "phone discoverable mode could not be verified", details,
+                           helper_terminal=r.terminal)]
+        s = BtSession()
+        scan_start = s.mark()
+        scan["commands"].append("scan bredr")
         s.send("scan bredr")
-        seen = s.wait_for(re.escape(phone), 60)
+        seen = s.wait_for(target, 60, start=scan_start)
+        scan_stop = s.mark()
+        scan["commands"].append("scan off")
         s.send("scan off")
+        s.wait_for(BT_SCAN_STOP, 5, start=scan_stop)
         if not seen:
+            if not s.events(BT_SCAN_STARTED, scan_start, scan_stop):
+                return [Result(cid, UNVERIFIED, "Forge did not confirm that its Bluetooth scan started",
+                               details, helper_terminal=True)]
             return [Result(cid, FAIL, "forge never saw the phone while it was discoverable", details,
                            helper_terminal=True)]
 
@@ -321,21 +348,32 @@ def check_bluetooth(run) -> list[Result]:
         details["host_paired"] = "Paired: yes" in info
         if not pr.terminal:
             return [Result(cid, UNVERIFIED, f"helper: {pr.error}", details, helper_terminal=False)]
+    except OSError as exc:
+        return [Result(cid, UNVERIFIED, f"Forge Bluetooth session: {exc}", details)]
     finally:
-        s.close()
+        if s is not None:
+            s.close()
+            if scan_start is not None:
+                scan["start_events"] = s.events(BT_SCAN_START, scan_start, scan_stop)
+                scan["target_events"] = s.events(target, scan_start, scan_stop)
+            if scan_stop is not None:
+                scan["stop_events"] = s.events(BT_SCAN_STOP, scan_stop)
         # Cleanup, verified on both ends: unbond, scan mode, policy, on/off.
         ok_bond, bmsg = restore_now(run, RES, "bt_bond", forge)
         ok_scan, smsg = restore_now(run, PHONE, "bt_scan_mode", "bt")
         ok_pol, _ = restore_now(run, PHONE, "setting", "global/hidden_api_policy")
         ok_on, _ = restore_now(run, PHONE, "bt_enabled", "bt")
-    rc2, show2 = bt_show()
-    disc_ok = rc2 == 0 and f"Discoverable: {disc}" in show2
-    details["cleanup"] = {"bond": bmsg, "scan_mode": smsg, "policy": ok_pol, "bt_onoff": ok_on,
-                          "host_discoverable": disc_ok}
+        rc2, show2 = bt_show()
+        disc_ok = rc2 == 0 and f"Discoverable: {disc}" in show2
+        before_scan = re.search(r"^\s*Discovering: (yes|no)$", show, re.M)
+        after_scan = re.search(r"^\s*Discovering: (yes|no)$", show2, re.M)
+        host_scan_ok = rc2 == 0 and bool(before_scan and after_scan and before_scan[1] == after_scan[1])
+        details["cleanup"] = {"bond": bmsg, "scan_mode": smsg, "policy": ok_pol, "bt_onoff": ok_on,
+                              "host_discoverable": disc_ok, "host_scan_state_restored": host_scan_ok}
     if not paired:
         return [Result(cid, FAIL, f"pairing failed (phone bond {details.get('pair', {}).get('bond_state')}, "
                        f"host paired {details.get('host_paired')})", details, helper_terminal=True)]
-    if not (ok_bond and ok_scan and ok_pol and ok_on and disc_ok and ok_disc):
+    if not (ok_bond and ok_scan and ok_pol and ok_on and disc_ok and ok_disc and host_scan_ok):
         return [Result(cid, FAIL, f"paired, but cleanup not verified: {details['cleanup']}", details,
                        helper_terminal=True)]
     return [Result(cid, PASS, f"forge found (attempt {attempts}), paired and bonded both ends, cleaned up",
@@ -438,11 +476,17 @@ def check_gps(run) -> Result:
     else:
         dev.sh("cmd location set-location-enabled true")
     res, attempts = None, 0
+    args = {"timeout_s": "120"}
+    if run.mode == "probe" and os.environ.get("RIVER_QA_GPS_WAIT_FOR_FIX") == "1":
+        args["wait_for_fix"] = "true"
+    gps_attempts = []
     try:
         for attempts in (1, 2):
-            res = helper.instrument(run, "gps", {"timeout_s": "120"}, timeout=200)
+            res = helper.instrument(run, "gps", args, timeout=200)
+            gps_attempts.append(res.values)
             early = helper_result(cid, res)
             if early:
+                early.details["attempts"] = gps_attempts
                 return early
             started = int(res.get("started_ms") or -1) >= 0
             cn0 = float(res.get("max_cn0") or 0)
@@ -456,7 +500,8 @@ def check_gps(run) -> Result:
     cbs = int(v.get("status_callbacks") or 0)
     cn0 = float(v.get("max_cn0") or 0)
     d = {k: v.get(k) for k in ("location_enabled", "started_ms", "status_callbacks", "max_cn0", "satellites",
-                               "first_cn0_ms")}
+                               "first_cn0_ms", "first_status_ms", "first_fix_ms", "first_fix_ttff_ms")}
+    d["attempts"] = gps_attempts
     if started and cbs > 0 and cn0 > 0:
         return Result(cid, PASS, f"engine started, {v.get('satellites')} satellites, max Cn0 {cn0:.1f} dB-Hz "
                       f"after {int(v.get('first_cn0_ms')) / 1000:.0f} s", d, attempts=attempts, helper_terminal=True)

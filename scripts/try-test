@@ -28,9 +28,32 @@ if [[ -z ${BENCH_LOCK_TOKEN:-} ]]; then
   exec "$SCRIPTS_DIR/device-lock" "$0" "$@"
 fi
 mkdir -p "$out"
-rm -f "$out/trial-ram.json" "$out/pre-setup-used-ram-kb.txt"
+rm -f "$out"/{trial-verdict.json,trial-ram.json,pre-setup-used-ram-kb.txt,pre-setup-boots.csv,quick.log,probe.log}
+phase=prepare
+ram_status=skipped
+quick_rc= probe_rc= rollback_rc=
+skip_audio=yes
+[[ ${RIVER_QA_ALLOW_SPEAKER:-0} != 1 ]] || skip_audio=no
+finish() {
+  local rc=$?
+  trap - EXIT
+  exec python3 -I "$QA_LIB/riverqa/trial_verdict.py" "$out" "$record" "$phase" "$rc" \
+    "$ram_status" "$quick_rc" "$probe_rc" "$rollback_rc" "$skip_audio"
+}
+trap finish EXIT
 keys="$HOME/.config/river-keys"
-step() { echo "=== $(date +%H:%M:%S) $*"; }
+step() { phase=$1; echo "=== $(date +%H:%M:%S) $*"; }
+run_qa() {
+  local mode=$1
+  shift
+  if "$SCRIPTS_DIR/phone-qa" "--$mode" "$@" 2>&1 | tee "$out/$mode.log"; then
+    return 0
+  else
+    local statuses=("${PIPESTATUS[@]}")
+    (( statuses[1] == 0 )) || return 3
+    return "${statuses[0]}"
+  fi
+}
 
 step flash
 "$SCRIPTS_DIR/flash" "$images" --wipe || { echo "RESULT flash-failed"; exit 1; }
@@ -49,7 +72,8 @@ adb -s ZY225DPT7F shell ps -A -o PID,RSS,NAME > "$out/ps.txt"
 step setup
 if ! "$SCRIPTS_DIR/phone-setup" --wifi "$keys/wifi-ssid" "$keys/wifi-psk"; then
   echo "RESULT setup-failed"
-  "$SCRIPTS_DIR/flash" --rollback
+  rollback_rc=0
+  "$SCRIPTS_DIR/flash" --rollback || rollback_rc=$?
   exit 1
 fi
 
@@ -57,28 +81,30 @@ step settled-memory
 settled=0
 "$SCRIPTS_DIR/settled-memory" "$out" 3 || settled=$?
 
-step quick
-quick=0
-"$SCRIPTS_DIR/phone-qa" --quick --build-record "$record" || quick=$?
-if (( quick != 0 )); then
-  echo "RESULT quick-exit=$quick"
-  "$SCRIPTS_DIR/flash" --rollback
-  exit 1
-fi
-
-ram_gate=2
+ram_status=unverified
 if (( settled == 0 )); then
   ram_gate=0
   python3 -I "$ram" "$out" "$record" "$reference" || ram_gate=$?
+  (( ram_gate > 1 )) || ram_status=measured
 else
   echo "RESULT ram-gate=unverified"
 fi
-step qa
-rc=0
-probe=(--probe)
-[[ ${RIVER_QA_ALLOW_SPEAKER:-0} == 1 ]] || probe+=(--skip hardware.audio)
-"$SCRIPTS_DIR/phone-qa" "${probe[@]}" || rc=$?
-step 'done'
-echo "RESULT qa-exit=$rc"
+
+step quick
+quick_rc=0
+run_qa quick --build-record "$record" || quick_rc=$?
+if (( quick_rc != 0 )); then
+  echo "RESULT quick-exit=$quick_rc"
+  rollback_rc=0
+  "$SCRIPTS_DIR/flash" --rollback || rollback_rc=$?
+  exit 0
+fi
+
+step probe
+probe_rc=0
+probe_args=()
+[[ $skip_audio == no ]] || probe_args+=(--skip hardware.audio)
+run_qa probe "${probe_args[@]}" || probe_rc=$?
+echo "RESULT qa-exit=$probe_rc"
+step done
 cut -d, -f1-9 "$out/pre-setup-boots.csv" | tail -n 3
-exit "$ram_gate"

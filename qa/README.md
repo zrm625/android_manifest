@@ -39,6 +39,16 @@ quick QA, and the probe. Evidence goes in `$BENCH_HOME/tries/LABEL/`.
 The trial skips speaker playback by default. Set
 `RIVER_QA_ALLOW_SPEAKER=1` for a turn with a playback window.
 
+Read `trial-verdict.json` before deciding whether to keep the try.
+It records the staged build ID, first benchmark boot time, settled RAM
+status, and each QA run's failed, skipped, and unverified check IDs.
+Quick QA verifies that the system and vendor stamps match the build record.
+A verified failure exits 1. Incomplete evidence or an experimental RAM
+verdict exits 2. Probe checks that require a batch record remain visible
+as unverified and do not block the trial on their own. A functional probe
+failure exits 1 even when RAM passes. Compare partition sizes with the
+known-good build and apply the [charter](../CHARTER.md) before keeping a try.
+
 ## Run daily QA on the known-good build
 
 Reserve the test phone through the River orchestrator. Run
@@ -49,6 +59,15 @@ check as skipped.
 During an agreed playback window, run `scripts/phone-qa --probe` to include
 the speaker and microphone test. The test changes the phone's media volume,
 plays tones, and restores the original volume.
+
+For a GPS comparison at a fixed clear-sky location, set
+`RIVER_QA_GPS_WAIT_FOR_FIX=1` and run `scripts/phone-qa --probe --only radios.gps`.
+The probe waits up to 120 seconds per attempt for both satellite signal and
+a first fix. Each attempt records elapsed time to engine start, first
+satellite status, detectable signal, and first fix. A value of `-1` means
+the callback was absent at the end of the observation. The charter's GPS
+check still gates on satellite signal. Compare the GPS receipts and the
+run's logcat from the same physical position on both builds.
 
 ## Interpret trial measurements
 
