@@ -14,7 +14,7 @@ if [[ ! "$label" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then
 fi
 
 out="$BENCH_HOME/tries/$label"
-reference=${RIVER_TRY_RAM_REFERENCE:-"$BENCH_HOME/tries/default-nfc"}
+reference=${RIVER_TRY_RAM_REFERENCE:-"$BENCH_HOME/tries/river-hwui-runtime-policy"}
 if [[ $(realpath -m "$out") == $(realpath -m "$reference") ]]; then
   echo "error: the trial output must be separate from its RAM reference" >&2
   exit 1
@@ -75,7 +75,9 @@ else
 fi
 step qa
 rc=0
-"$SCRIPTS_DIR/phone-qa" --probe || rc=$?
+probe=(--probe)
+[[ ${RIVER_QA_ALLOW_SPEAKER:-0} == 1 ]] || probe+=(--skip hardware.audio)
+"$SCRIPTS_DIR/phone-qa" "${probe[@]}" || rc=$?
 step 'done'
 echo "RESULT qa-exit=$rc"
 cut -d, -f1-9 "$out/pre-setup-boots.csv" | tail -n 3
