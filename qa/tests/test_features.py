@@ -6,9 +6,12 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import _path  # noqa: F401
 from riverqa import features as F
+from riverqa.helper import HelperResult
 from riverqa.results import FAIL, PASS, UNVERIFIED
 
 BATCH = {"prs": [{"repo": "zrm625/android_device_motorola_river", "number": 12}]}
@@ -341,3 +344,61 @@ class Brave(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BluetoothDiscoveryEvidence(unittest.TestCase):
+    def test_failed_discovery_preserves_phone_host_and_cleanup_receipts(self):
+        phone = "58:D9:C3:69:CF:F2"
+        forge = "04:68:74:AA:CC:26"
+        adapter = f"Controller {forge} Forge\n\tPowered: yes\n\tDiscoverable: no\n\tDiscovering: no\n"
+        dev = Mock()
+        dev.sh.side_effect = ["enabled: true", "", phone]
+        run = SimpleNamespace(dev=dev, fixtures={"server": {"forge_bt_addr": forge}},
+                              journal=Mock(), attempt_id=lambda: None, run_id="probe")
+        session = Mock()
+        session.mark.side_effect = [1, 4]
+        session.wait_for.side_effect = [False, True]
+        session.events.side_effect = [["Discovery started"], ["Discovery started"], [], ["Discovering: no"]]
+        phone_receipts = [
+            HelperResult("bt_scan", True, {"result": "DONE", "found": "true", "start_rc": "true"}),
+            HelperResult("bt_scan_mode", True, {"result": "DONE", "scan_mode": "21"}),
+            HelperResult("bt_set_scan_mode", True, {"result": "DONE", "scan_mode": "23", "rc": "0"}),
+        ]
+        with (patch.object(F, "bt_show", return_value=(0, adapter)),
+              patch.object(F, "bt_host"), patch.object(F, "put_setting"),
+              patch.object(F.helper, "instrument", side_effect=phone_receipts),
+              patch.object(F, "restore_now", return_value=(True, "restored")) as restore,
+              patch.object(F, "BtSession", return_value=session)):
+            result, = F.check_bluetooth(run)
+        self.assertEqual(result.state, FAIL)
+        self.assertEqual(result.details["discoverable"]["scan_mode"], "23")
+        self.assertEqual(result.details["host_scan"], {
+            "commands": ["scan bredr", "scan off"],
+            "start_events": ["Discovery started"], "target_events": [], "stop_events": ["Discovering: no"],
+        })
+        self.assertTrue(result.details["cleanup"]["host_scan_state_restored"])
+        self.assertEqual(restore.call_count, 5)
+        session.close.assert_called_once()
+
+
+class GPSProbeTiming(unittest.TestCase):
+    def test_comparison_retains_the_retry_and_first_fix(self):
+        run = SimpleNamespace(mode="probe", dev=Mock(), journal=Mock(), attempt_id=lambda: None, run_id="probe")
+        attempts = [
+            HelperResult("gps", True, {"result": "DONE", "started_ms": "2", "status_callbacks": "0",
+                                      "first_status_ms": "-1", "first_fix_ms": "-1", "max_cn0": "0"}),
+            HelperResult("gps", True, {"result": "DONE", "started_ms": "3", "status_callbacks": "6",
+                                      "first_status_ms": "54", "max_cn0": "36", "satellites": "8",
+                                      "first_cn0_ms": "850", "first_fix_ms": "2500", "first_fix_ttff_ms": "2480"}),
+        ]
+        with (patch.dict(os.environ, {"RIVER_QA_GPS_WAIT_FOR_FIX": "1"}),
+              patch.object(F.helper, "instrument", side_effect=attempts) as helper,
+              patch.object(F, "restore_now") as restore):
+            result = F.check_gps(run)
+        self.assertEqual(result.state, PASS)
+        self.assertEqual(result.details["first_fix_ms"], "2500")
+        self.assertEqual(result.details["attempts"], [attempt.values for attempt in attempts])
+        self.assertEqual(helper.call_count, 2)
+        for call in helper.call_args_list:
+            self.assertEqual(call.args[2], {"timeout_s": "120", "wait_for_fix": "true"})
+        restore.assert_called_once_with(run, F.PHONE, "location", "location")
